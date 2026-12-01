@@ -51,6 +51,7 @@ class RouteMixin:
             "features": self._features(config),
         }
         payload["codex_pool"] = self.codex_provider.status()
+        payload["codex_sessions"] = self.codex_provider.session_status()
         payload["kimi_transport"] = self.context.upstream_client.status()
         payload["model_cache"] = self.context.model_cache.status()
         self._json(200 if ready else 503, payload)
@@ -58,6 +59,7 @@ class RouteMixin:
     def _metrics(self):
         config = self.current_config()
         payload = self.metrics.snapshot()
+        payload["codex_sessions"] = self.codex_provider.session_status()
         payload.update({
             "cache": self.response_cache.stats(),
             "truncation": config["truncation"],
@@ -66,13 +68,15 @@ class RouteMixin:
         })
         self._json(200, payload)
 
-    def _json(self, status, payload):
+    def _json(self, status, payload, extra_headers=None):
         data = json.dumps(payload).encode()
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Connection", "close")
+            for key, value in (extra_headers or {}).items():
+                self.send_header(key, str(value))
             self.end_headers()
             self.wfile.write(data)
             self.wfile.flush()

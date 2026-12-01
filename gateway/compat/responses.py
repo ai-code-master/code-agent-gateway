@@ -91,6 +91,8 @@ def _input_messages(items):
                 "tool_call_id": item.get("call_id", ""),
                 "content": item.get("output", ""),
             })
+        elif item.get("type") in ("input_text", "input_image"):
+            messages.append({"role": "user", "content": _content([item])})
         elif item.get("type") in (None, "message") or item.get("role"):
             messages.append({
                 "role": item.get("role", "user"),
@@ -109,10 +111,8 @@ def _content(content):
         if part.get("type") in ("input_text", "output_text", "text"):
             converted.append({"type": "text", "text": part.get("text", "")})
         elif part.get("type") in ("input_image", "image_url"):
-            converted.append({
-                "type": "image_url",
-                "image_url": part.get("image_url") or part.get("url"),
-            })
+            # Preserve Responses image detail and file IDs for the Codex adapter.
+            converted.append(dict(part))
     return converted
 
 

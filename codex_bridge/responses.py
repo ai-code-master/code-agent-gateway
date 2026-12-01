@@ -22,12 +22,13 @@ def completion(result, model):
 def stream_chunks(result, model):
     common = stream_common(model)
     yield _chunk(common, {"role": "assistant", "content": ""}, None)
+    if result.content:
+        yield _chunk(common, {"content": result.content}, None)
     if result.tool_call:
         delta = {"tool_calls": [{"index": 0, **_tool_call(result.tool_call)}]}
         yield _chunk(common, delta, None)
         yield _chunk(common, {}, "tool_calls")
     else:
-        yield _chunk(common, {"content": result.content}, None)
         yield _chunk(common, {}, "stop")
 
 

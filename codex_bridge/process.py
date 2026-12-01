@@ -5,6 +5,7 @@ import queue
 import signal
 import subprocess
 import threading
+import time
 
 from .paths import codex
 from .protocol import await_turn, list_models, read_lines, send, start_thread
@@ -67,6 +68,8 @@ class AppServerProcess:
         self.output = queue.Queue()
         self.completed_turns = 0
         self._process_group = None
+        self.thread_id = None
+        self.timings = {}
 
     def start(self):
         if self.alive:
@@ -109,19 +112,61 @@ class AppServerProcess:
         )
         params = {
             "threadId": thread_id,
-            "input": [{"type": "text", "text": prompt}],
+            "input": prompt if isinstance(prompt, list) else [{"type": "text", "text": prompt}],
         }
         if effort in {"minimal", "low", "medium", "high", "xhigh", "max"}:
             params["effort"] = effort
         send(self.proc, {"method": "turn/start", "id": 2, "params": params})
-        return await_turn(self.output, timeout, on_delta)
+        result = await_turn(self.output, timeout, on_delta)
+        if result.tool_call:
+            # A dynamic tool call pauses the turn; its later notifications still
+            # belong to this thread. Never give this process to another request.
+            self.close()
+        return result
 
     def models(self, timeout=8):
         self.start()
         return list_models(self.proc, self.output, timeout)
 
+    def session_turn(self, prompt, cwd, tools=None, effort=None, model=None,
+                     timeout=900, on_delta=None, tool_reply=None):
+        """Continue one dedicated background window, including paused tools."""
+        started = time.monotonic()
+        self.start()
+        spawned = time.monotonic()
+        if self.thread_id is None:
+            self.thread_id = start_thread(self.proc, self.output, cwd, tools, model, timeout)
+        ready = time.monotonic()
+        if tool_reply is not None:
+            request_id, content_items, success = tool_reply
+            send(self.proc, {"id": request_id, "result": {
+                "contentItems": content_items, "success": success,
+            }})
+        else:
+            params = {"threadId": self.thread_id, "input": prompt}
+            if effort in {"minimal", "low", "medium", "high", "xhigh", "max"}:
+                params["effort"] = effort
+            send(self.proc, {"method": "turn/start", "id": 2, "params": params})
+        first_feedback = None
+
+        def deliver(text):
+            nonlocal first_feedback
+            if first_feedback is None and text:
+                first_feedback = time.monotonic() - started
+            if on_delta:
+                on_delta(text)
+
+        try:
+            return await_turn(self.output, timeout, deliver, include_progress=True)
+        finally:
+            self.timings = {"spawn_ms": round((spawned - started) * 1000, 1),
+                            "thread_ms": round((ready - spawned) * 1000, 1),
+                            "first_feedback_ms": round(first_feedback * 1000, 1) if first_feedback is not None else None,
+                            "total_ms": round((time.monotonic() - started) * 1000, 1)}
+
     def close(self):
         proc = self.proc
+        self.thread_id = None
         if proc is None:
             return
         group = self._process_group

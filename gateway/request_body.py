@@ -1,5 +1,8 @@
 """OpenAI-compatible request body normalization."""
 
+import json
+import os
+
 
 def estimate_tokens(body: dict) -> int:
     messages = body.get("messages", [])
@@ -44,6 +47,62 @@ class RequestBodyProcessor:
         self._max_pairs = max_pairs
         self._max_assistant_chars = max_assistant_chars
         self._logger = logger
+
+    def strip_history_images(self, body: dict) -> dict:
+        """Drop image parts from all but the most recent image-bearing message.
+
+        Keeps every text message and tool record intact, so conversation context
+        and tool_call_id references survive. Only the bulky base64/URL image
+        payloads in older turns are replaced with a short text placeholder.
+        """
+        if os.environ.get("CAG_STRIP_HISTORY_IMAGES", "1").lower() not in {
+            "1", "true", "yes"
+        }:
+            return body
+        messages = body.get("messages")
+        if not isinstance(messages, list):
+            return body
+
+        def has_image(message):
+            content = message.get("content")
+            if not isinstance(content, list):
+                return False
+            return any(
+                isinstance(part, dict)
+                and part.get("type") in ("image_url", "input_image", "image")
+                for part in content
+            )
+
+        last_image_index = -1
+        for index, message in enumerate(messages):
+            if isinstance(message, dict) and has_image(message):
+                last_image_index = index
+        if last_image_index <= 0:
+            return body
+
+        removed_bytes = 0
+        removed_count = 0
+        for message in messages[:last_image_index]:
+            if not isinstance(message, dict) or not has_image(message):
+                continue
+            kept = []
+            for part in message["content"]:
+                if (
+                    isinstance(part, dict)
+                    and part.get("type") in ("image_url", "input_image", "image")
+                ):
+                    removed_bytes += len(json.dumps(part, ensure_ascii=False))
+                    removed_count += 1
+                    kept.append({"type": "text", "text": "[历史图片已省略]"})
+                else:
+                    kept.append(part)
+            message["content"] = kept
+        if removed_count:
+            self._logger.info(
+                "Stripped %s history images (~%.1f MB) from earlier messages",
+                removed_count, removed_bytes / (1024 * 1024),
+            )
+        return body
 
     def inject_thinking(self, body: dict) -> dict:
         if not isinstance(body, dict) or "thinking" in body:

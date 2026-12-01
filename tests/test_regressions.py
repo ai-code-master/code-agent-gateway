@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 
 os.environ.setdefault("CAG_CLIENT_ID", "test-client")
@@ -17,6 +18,8 @@ sys.path.insert(0, ROOT)
 
 import gateway_server as proxy
 from codex_bridge.appserver import _await_turn
+from codex_bridge.process import AppServerProcess
+from codex_bridge.protocol import RunResult
 from gateway.config import GatewayConfig
 from gateway.provider.codex import CodexProvider
 from gateway.runtime import RuntimeState
@@ -141,6 +144,30 @@ class HealthTests(unittest.TestCase):
 
 
 class CodexStreamingTests(unittest.TestCase):
+    def test_tool_call_discards_process_before_pool_reuses_it(self):
+        process = AppServerProcess()
+        with patch.object(process, "start"), patch.object(process, "close") as close, \
+                patch("codex_bridge.process.start_thread", return_value="thread-a"), \
+                patch("codex_bridge.process.send"), \
+                patch("codex_bridge.process.await_turn", return_value=RunResult(
+                    tool_call={"id": "call-a", "name": "lookup", "arguments": {}}
+                )):
+            result = process.run("prompt", "/Users/abc")
+        self.assertEqual(result.tool_call["id"], "call-a")
+        close.assert_called_once_with()
+
+    def test_completed_turn_keeps_process_available(self):
+        process = AppServerProcess()
+        with patch.object(process, "start"), patch.object(process, "close") as close, \
+                patch("codex_bridge.process.start_thread", return_value="thread-a"), \
+                patch("codex_bridge.process.send"), \
+                patch("codex_bridge.process.await_turn", return_value=RunResult(
+                    content="done"
+                )):
+            result = process.run("prompt", "/Users/abc")
+        self.assertEqual(result.content, "done")
+        close.assert_not_called()
+
     def test_codex_model_routing_is_explicit(self):
         self.assertTrue(CodexProvider.handles("codex-sol"))
         self.assertTrue(CodexProvider.handles("codex/gpt-5.6-sol"))

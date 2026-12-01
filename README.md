@@ -446,3 +446,49 @@ Inspect `concurrent_active`, `codex_pool`, and circuit state in `/healthz`, then
 **Is this a cloud API gateway?**
 No. It is a single-machine, single-user, localhost-only coding-subscription adapter. It does
 not provide accounts, billing, tenancy, or remote access management.
+
+### Background Codex windows
+
+Codex chats carrying `X-Conversation-ID` (sent by WorkBuddy),
+`X-Codex-Session-ID`, or `X-Session-ID` now retain an independent background
+App Server process and thread. No desktop window needs to be opened.
+Credentials, conversation ID, agent type, model and working directory isolate
+windows. Calls without a stable conversation ID retain the stateless behavior;
+`X-Request-ID` is deliberately never used as a conversation ID.
+
+Subsequent calls must include the normal chat history. The gateway verifies the
+history and sends only new messages to the existing thread. Rewritten histories,
+changed tool definitions or dead child processes cause a full reload from the
+client history. Dynamic tool requests retain their original JSON-RPC ID: the
+matching `tool_call_id` result resumes that paused turn. A mismatched result is
+never delivered to another call. Duplicate requests for the latest input replay
+the previous result instead of repeating inference or issuing another tool call.
+
+Persistent windows stream public Codex progress messages as they arrive, including
+text before a tool call. Progress text is retained in the assistant history so the
+next tool result can resume the same thread. Reasoning events are not forwarded.
+Equivalent plain text strings and text-part arrays share a history fingerprint;
+actual text edits and image changes still require rebuilding the thread.
+
+`CAG_CODEX_SESSIONS=1` enables this mode by default. Set
+`CAG_CODEX_SESSION_LIMIT=30` and `CAG_CODEX_SESSION_TTL=900` to configure capacity
+and idle expiry. Configuration of the session manager requires a restart. Busy
+windows are serialized, with a maximum 10-second local admission wait. Active
+windows are not evicted by the idle reaper. State is held in memory; after a
+restart the next request rebuilds its thread from the client's full history.
+
+Retryable upstream 429 notifications are no longer silently ignored. They abort
+only the affected child, return a clear rate-limit error, and start a shared
+Codex cooldown. During cooldown new calls receive HTTP 429 and `Retry-After`;
+an already-open stream receives a structured SSE error with `retry_after`.
+The gate uses an explicit delay if supplied; otherwise it starts with a local
+60-second backoff and increases it to at most 600 seconds after repeated
+failures. This is a local fallback, not an assertion about upstream quotas.
+Normal parallel execution is retained; Kimi requests do not use this gate.
+
+`/healthz` and `/metrics` expose `codex_sessions`: active windows, successful
+reuse, history resets, pending tool calls, duplicate replays, expiry and cooldown.
+Session logs contain hashes, counts and thread IDs, not prompts or credentials.
+They also record reset reasons and process-start, thread-start, first-public-text
+and total timings. First text and full completion are separate measurements;
+earlier progress does not imply that model execution finishes earlier.

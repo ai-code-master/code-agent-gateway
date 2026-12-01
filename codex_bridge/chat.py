@@ -4,7 +4,26 @@ import re
 from pathlib import Path
 
 
-def _text(content):
+def _image_input(part):
+    value = part.get("image_url") or part.get("url")
+    detail = part.get("detail")
+    if isinstance(value, dict):
+        detail = value.get("detail", detail)
+        value = value.get("url")
+    if isinstance(value, str) and value.startswith(("data:image/", "https://", "http://")):
+        image = {"type": "image", "url": value}
+    elif part.get("type") == "input_image" and isinstance(part.get("file_id"), str) and part["file_id"]:
+        image = {"type": "image", "fileId": part["file_id"]}
+    else:
+        raise ValueError("Image input requires an HTTP(S)/image data URL or file_id")
+    if detail is not None:
+        if detail not in ("auto", "low", "high", "original"):
+            raise ValueError("Unsupported image detail")
+        image["detail"] = detail
+    return image
+
+
+def _text(content, images=None):
     if isinstance(content, str):
         return content
     if not isinstance(content, list):
@@ -16,11 +35,15 @@ def _text(content):
         if item.get("type") in ("text", "input_text"):
             parts.append(item.get("text", ""))
         elif item.get("type") in ("image_url", "input_image"):
-            parts.append("[图像输入由客户端提供]")
+            if images is not None:
+                images.append(_image_input(item))
+                parts.append(f"[附图 {len(images)}，见本轮对应图像输入]")
+            else:
+                parts.append("[图像输入由客户端提供]")
     return "\n".join(parts)
 
 
-def build_prompt(messages):
+def build_prompt(messages, images=None):
     blocks = [
         "你是通过 Code Agent Gateway 调用的 Codex 执行引擎。",
         "完整遵循下面的对话与系统要求。需要外部操作时，优先调用 client_tools 命名空间工具。",
@@ -29,7 +52,7 @@ def build_prompt(messages):
     ]
     for message in messages or []:
         role = message.get("role", "unknown")
-        body = _text(message.get("content"))
+        body = _text(message.get("content"), images)
         meta = []
         if message.get("name"):
             meta.append(f'name={json.dumps(message["name"], ensure_ascii=False)}')
@@ -43,6 +66,13 @@ def build_prompt(messages):
                 calls, ensure_ascii=False, separators=(",", ":")
             ) + "\n</assistant_tool_calls>")
     return "\n\n".join(blocks)
+
+
+def build_input(messages):
+    """Keep image order and identify each attachment in the replayed history."""
+    images = []
+    prompt = build_prompt(messages, images)
+    return [{"type": "text", "text": prompt}] + images
 
 
 def dynamic_tools(tools):

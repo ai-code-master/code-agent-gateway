@@ -17,6 +17,8 @@ class ResponsesMixin:
                 "message": "/v1/responses currently requires a codex model",
                 "type": "invalid_request_error",
             }})
+        if not self._codex_preflight(chat["model"], started_at):
+            return
         config = self.context.config()
         lease, queue_wait = self.context.admission.acquire(config["queue_timeout"])
         if not lease:
@@ -59,13 +61,13 @@ class ResponsesMixin:
                 "message": str(error), "type": "invalid_request_error",
             }})
         except AppServerError as error:
+            status, payload = self._codex_error_payload(error)
             self.context.metrics.record_request(
-                time.time() - started_at, 502, queue_wait,
+                time.time() - started_at, status, queue_wait,
                 model=chat["model"], provider="codex",
             )
-            return self._json(502, {"error": {
-                "message": str(error), "type": "codex_backend_error",
-            }})
+            return self._json(status, {"error": payload},
+                              {"Retry-After": error.retry_after} if hasattr(error, "retry_after") else None)
 
     def _stream_response_api(
         self, chat, original, headers, started_at, request_id, queue_wait
@@ -114,13 +116,14 @@ class ResponsesMixin:
                 provider="codex",
             )
         except AppServerError as error:
+            status, payload = self._codex_error_payload(error)
             self.context.metrics.record_request(
-                time.time() - started_at, 502, queue_wait, model=model,
+                time.time() - started_at, status, queue_wait, model=model,
                 provider="codex",
             )
             self._response_event("response.failed", {"response": {
                 "id": response_id, "object": "response", "status": "failed",
-                "error": {"message": str(error), "type": "codex_backend_error"},
+                "error": payload,
             }})
 
     def _response_event(self, event, payload):

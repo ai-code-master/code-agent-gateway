@@ -62,6 +62,11 @@ class ProxyMixin:
             and isinstance(raw_json, dict)
             and context.codex_provider.handles(raw_json.get("model"))
         ):
+            # Persistent windows already retain old images upstream. Rewriting
+            # that history here would invalidate every screenshot continuation.
+            headers = {key.lower(): value for key, value in self.headers.items()}
+            if not context.codex_provider.uses_sessions(headers):
+                context.body_processor.strip_history_images(raw_json)
             return self._forward_codex(
                 raw_json, started_at, request_id, client_ip
             )
@@ -130,6 +135,7 @@ class ProxyMixin:
             body_json = json.loads(body) if body else {}
             if isinstance(body_json, dict):
                 model = body_json.get("model", "")
+                body_json = self.context.body_processor.strip_history_images(body_json)
                 body_json = self.context.body_processor.truncate_messages(body_json)
                 if "max_tokens" not in body_json:
                     suggested = dynamic_max_tokens(body_json)

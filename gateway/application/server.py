@@ -42,6 +42,7 @@ def run(application):
         application.logger.warning("Force shutdown with %s active requests", active)
     else:
         application.logger.info("All active requests completed, shutdown cleanly")
+    application.codex_provider.close()
     shutdown_pool()
     application.upstream_client.close()
     server.server_close()

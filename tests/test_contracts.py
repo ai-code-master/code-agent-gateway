@@ -14,7 +14,9 @@ os.environ.setdefault("CAG_DEVICE_ID_PATH", "/tmp/cag-contract-device")
 os.environ.setdefault("CAG_LOG_DIR", "/tmp/cag-contract-logs")
 
 from codex_bridge.appserver import AppServerPool
+from codex_bridge.chat import build_input
 from codex_bridge.process import AppServerProcess, _child_environment
+from codex_bridge.protocol import RunResult
 from codex_bridge.protocol import start_thread
 from gateway.compat import chat_to_response, responses_to_chat
 from gateway.config import GatewayConfig
@@ -59,6 +61,58 @@ class ResponsesContractTests(unittest.TestCase):
         self.assertEqual(response["object"], "response")
         self.assertEqual(response["output"][0]["content"][0]["text"], "OK")
         self.assertEqual(response["usage"]["total_tokens"], 3)
+
+
+class ImageInputContractTests(unittest.TestCase):
+    def test_chat_images_keep_order_detail_and_history_markers(self):
+        url = "data:image/png;base64,dGVzdA=="
+        inputs = build_input([
+            {"role": "user", "content": [
+                {"type": "text", "text": "first"},
+                {"type": "image_url", "image_url": {"url": url, "detail": "high"}},
+            ]},
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": "https://example.com/second.png"},
+            ]},
+        ])
+        self.assertIn("[附图 1", inputs[0]["text"])
+        self.assertIn("[附图 2", inputs[0]["text"])
+        self.assertEqual(inputs[1], {"type": "image", "url": url, "detail": "high"})
+        self.assertEqual(inputs[2]["url"], "https://example.com/second.png")
+
+    def test_responses_images_survive_conversion(self):
+        for image in (
+            {"type": "input_image", "image_url": "data:image/png;base64,dGVzdA==", "detail": "original"},
+            {"type": "input_image", "file_id": "file-test", "detail": "low"},
+        ):
+            with self.subTest(image=image):
+                for items in ([image], [{"role": "user", "content": [image]}]):
+                    chat = responses_to_chat({"input": items})
+                    actual = build_input(chat["messages"])[1]
+                    self.assertEqual(actual["detail"], image["detail"])
+                    if "file_id" in image:
+                        self.assertEqual(actual["fileId"], image["file_id"])
+                    else:
+                        self.assertEqual(actual["url"], image["image_url"])
+
+    def test_invalid_image_is_not_silently_dropped(self):
+        for image in (
+            {"type": "image_url", "image_url": "file:///tmp/private.png"},
+            {"type": "input_image"},
+            {"type": "input_image", "image_url": "https://example.com/a.png", "detail": "invalid"},
+        ):
+            with self.subTest(image=image), self.assertRaises(ValueError):
+                build_input([{"role": "user", "content": [image]}])
+
+    def test_process_passes_multimodal_input_to_turn_start(self):
+        inputs = [{"type": "text", "text": "read"}, {"type": "image", "url": "https://example.com/a.png"}]
+        process = AppServerProcess()
+        with patch.object(process, "start"), \
+                patch("codex_bridge.process.start_thread", return_value="thread-a"), \
+                patch("codex_bridge.process.send") as send, \
+                patch("codex_bridge.process.await_turn", return_value=RunResult(content="done")):
+            process.run(inputs, "/tmp")
+        self.assertEqual(send.call_args.args[1]["params"]["input"], inputs)
 
 
 class ConfigurationContractTests(unittest.TestCase):
