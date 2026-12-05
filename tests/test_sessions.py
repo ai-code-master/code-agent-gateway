@@ -65,6 +65,45 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(len(process.calls), 2)
         self.assertEqual(self.manager.status()["replayed"], 1)
 
+    def test_incremental_turn_replays_reference_images_from_history(self):
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        first = [{"role": "user", "content": [
+            {"type": "text", "text": "Imitate this"}, image,
+        ]}]
+        result = self.run_chat(first)
+        process = FakeWindowProcess.instances[0]
+        first_prompt = process.calls[0][0]
+        self.assertEqual(sum(1 for p in first_prompt if p.get("type") == "image"), 1)
+
+        messages = first + [
+            {"role": "assistant", "content": result.content},
+            {"role": "user", "content": "Make it blue"},
+        ]
+        self.run_chat(messages)
+        second_prompt = process.calls[1][0]
+        images = [p for p in second_prompt if p.get("type") == "image"]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0]["url"], "data:image/png;base64,AAAA")
+        self.assertIn("参考图片", second_prompt[0]["text"])
+        self.assertNotIn("Imitate this", second_prompt[0]["text"])
+
+    def test_replay_images_can_be_disabled(self):
+        manager = SessionManager(limit=3, ttl=900, replay_images=False)
+        self.addCleanup(manager.close)
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}}
+        first = [{"role": "user", "content": [
+            {"type": "text", "text": "Imitate"}, image,
+        ]}]
+        result = manager.run("B", first, "/tmp", model="gpt-test")
+        process = FakeWindowProcess.instances[-1]
+        messages = first + [
+            {"role": "assistant", "content": result.content},
+            {"role": "user", "content": "More"},
+        ]
+        manager.run("B", messages, "/tmp", model="gpt-test")
+        second_prompt = process.calls[1][0]
+        self.assertEqual(sum(1 for p in second_prompt if p.get("type") == "image"), 0)
+
     def test_conversation_and_credential_isolation(self):
         base = {"authorization": "one", "x-conversation-id": "chat"}
         one = session_key({}, base, "model", "/tmp")

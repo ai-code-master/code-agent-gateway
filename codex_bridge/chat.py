@@ -75,6 +75,39 @@ def build_input(messages):
     return [{"type": "text", "text": prompt}] + images
 
 
+def collect_images(messages, limit=12):
+    """Collect unique images from the whole history, newest first.
+
+    Incremental turns only send new messages, which silently drops reference
+    images from earlier turns. Re-attaching them keeps the visual anchor alive
+    for tasks such as "imitate this screenshot". Deduped by URL/file_id so the
+    same picture is never sent twice in one request.
+    """
+    seen = set()
+    images = []
+    for message in reversed(messages or []):
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") not in ("image_url", "input_image"):
+                continue
+            try:
+                image = _image_input(part)
+            except ValueError:
+                continue
+            key = image.get("url") or image.get("fileId")
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            images.append(image)
+            if len(images) >= limit:
+                return images
+    return images
+
+
 def dynamic_tools(tools):
     converted = []
     for entry in tools or []:

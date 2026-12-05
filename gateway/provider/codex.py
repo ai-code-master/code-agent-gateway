@@ -41,6 +41,7 @@ class CodexProvider:
             limit=max(1, int(os.environ.get("CAG_CODEX_SESSION_LIMIT", "30"))),
             ttl=max(1, int(os.environ.get("CAG_CODEX_SESSION_TTL", "900"))),
             logger=logger,
+            replay_images=os.environ.get("CAG_CODEX_REPLAY_IMAGES", "1").lower() in {"1", "true", "yes"},
         )
         self._sessions_enabled = os.environ.get("CAG_CODEX_SESSIONS", "1").lower() in {"1", "true", "yes"}
 

@@ -6,7 +6,7 @@ import math
 import threading
 import time
 
-from .chat import build_input
+from .chat import build_input, collect_images
 from .process import AppServerProcess
 from .protocol import AppServerError, RateLimitError, SessionBusyError
 
@@ -101,8 +101,9 @@ class Window:
 
 
 class SessionManager:
-    def __init__(self, limit=30, ttl=900, logger=None):
+    def __init__(self, limit=30, ttl=900, logger=None, replay_images=True):
         self.limit, self.ttl, self.logger = limit, ttl, logger
+        self.replay_images = replay_images
         self._lock = threading.Lock()
         self._windows = {}
         self._stop = threading.Event()
@@ -218,6 +219,24 @@ class SessionManager:
             if continuing:
                 prompt[0]["text"] = prompt[0]["text"].replace(
                     "这是截至当前请求的完整对话记录", "以下仅为新增消息，之前的历史已保留在当前会话中")
+                # Re-attach reference images from earlier turns. Incremental
+                # messages contain no images, so without this the model loses
+                # any screenshot the user is asking it to imitate.
+                if self.replay_images:
+                    current = {p.get("url") or p.get("fileId")
+                               for p in prompt[1:] if isinstance(p, dict)}
+                    replayed = [img for img in collect_images(messages)
+                                if (img.get("url") or img.get("fileId")) not in current]
+                    if replayed:
+                        prompt[0]["text"] += (
+                            "\n\n此前对话中出现过的参考图片随本轮一并附上，请继续对照它们完成任务。"
+                        )
+                        prompt.extend(replayed)
+                        if self.logger:
+                            self.logger.info(
+                                "Codex window=%s replayed_images=%s (deduped from history)",
+                                key[:12], len(replayed),
+                            )
             attempted = True
             result = window.process.session_turn(
                 prompt, cwd, tools=tools, effort=effort, model=model,
